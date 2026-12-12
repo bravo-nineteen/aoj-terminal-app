@@ -1,0 +1,85 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Windows release
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Create setup executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build/windows/x64/runner/Release'
+          if (!(Test-Path "$release/aoj_terminal_app.exe")) { throw 'Windows executable missing' }
+          if (!(Test-Path "$release/flutter_windows.dll")) { throw 'Flutter runtime missing' }
+          if (!(Test-Path "$release/data")) { throw 'Flutter assets missing' }
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path $compiler)) { throw 'Inno Setup compiler not found' }
+          $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
+          $version = (($versionLine -replace '^version:\s*', '') -split '\+')[0].Trim()
+          if ($version -notmatch '^\d+(\.\d+){1,3}$') { $version = '1.0.0' }
+          @'
+          [Setup]
+          AppId={{C2F57429-8AB1-4F47-9A7E-FA1DA75235C1}
+          AppName=AOJ Terminal
+          AppVersion={#BuildVersion}
+          AppPublisher=Airsoft Online Japan
+          DefaultDirName={localappdata}\Programs\AOJ Terminal
+          DefaultGroupName=AOJ Terminal
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          OutputDir=installer-output
+          OutputBaseFilename=AOJ-Terminal-Windows-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          UninstallDisplayIcon={app}\aoj_terminal_app.exe
+          CloseApplications=yes
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+          [Files]
+          Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\AOJ Terminal"; Filename: "{app}\aoj_terminal_app.exe"; WorkingDir: "{app}"
+          Name: "{userdesktop}\AOJ Terminal"; Filename: "{app}\aoj_terminal_app.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\aoj_terminal_app.exe"; Description: "Launch AOJ Terminal"; Flags: nowait postinstall skipifsilent
+          '@ | Set-Content -Path 'aoj-generated-installer.iss' -Encoding utf8
+          & $compiler "/DBuildVersion=$version" 'aoj-generated-installer.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path 'installer-output/AOJ-Terminal-Windows-Setup.exe')) { throw 'Setup executable missing' }
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: AOJ-Terminal-Windows-Setup
+          path: installer-output/AOJ-Terminal-Windows-Setup.exe
+          if-no-files-found: error
+          retention-days: 30
